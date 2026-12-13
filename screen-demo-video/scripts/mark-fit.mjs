@@ -1,7 +1,9 @@
 // 客观核对：对每个 part 合成，解析 #cam 的 GSAP 关键帧与标注框几何，
 // 算出标注持续期内的相机变换，判断标注矩形是否完整落在画面内（避免"框跑到画外"）。
 // 用法: node mark-fit.mjs <工程目录>
-//   横屏（录屏铺满舞台）: 默认 STAGE_W=2560 STAGE_H=1440
+//   横屏（录屏铺满舞台，即进度条 overlay / 关闭）: 默认 STAGE_W=2560 STAGE_H=1440
+//   PC 版顶部有进度条带时录屏缩到带子下方，要带视口矩形（build.mjs 终端里打的就是它）:
+//     BAND=36,40,2489,1400 node scripts/mark-fit.mjs videos/epN-pc
 //   竖屏（录屏只是舞台里的一张卡片）: BAND=x,y,w,h  STAGE_W=1080 STAGE_H=1920
 // 关键：GSAP 默认 transform-origin 是元素中心，屏幕坐标 = (p - 半宽) * k + 半宽 + x，
 // 而不是 p * k + x；合成里写的 left/top 已经是舞台/视口像素，不要再乘一次 S。

@@ -1,6 +1,6 @@
 {
   "name": "@qdhaiqiang/skills",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Agent Skills 集合，适用于 pi、Claude Code、Codex 等 AI 编码助手",
   "keywords": [
     "pi-package",

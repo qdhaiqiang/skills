@@ -1,7 +1,7 @@
 // 由 plan.mjs + 各段转写 JSON 生成 index.html（第六集 · 手机竖屏版：1080×1920）
 // 用法: node build/build.mjs [--clip=段id,源起,源止] [--out=partN.html] [--audio=...] [--bgm=...] [--print-clips=N]
 // 版式规则见 skill screen-demo-video/references/targets.md 的「竖屏 9:16 版式」：
-// 录屏只是竖屏卡片中的一个 16:9 视口，字幕/章节/关键词都排在视口之外的深色版面上，
+// 录屏只是竖屏卡片中的一个 16:9 视口，顶部章节进度条/字幕/章节角标/关键词都排在视口之外的深色版面上，
 // 视口以下的内容右边缘必须收在 x<=940，给全面屏 app 的右侧操作栏留位置。
 // 每段录屏按 in/out + data-media-start 直接引用，1.0x 原速，不剪切、不变速。
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -21,7 +21,7 @@ const W = Math.round(1080 * Q);
 const H = Math.round(1920 * Q);
 const SRC_W = 4480;
 // 录制视口：16:9 卡片，左右各留 60；上方品牌带+章节角标，下方紧贴字幕带/关键词带。
-// 纵向分区（1920 高）：0-200 状态栏留白 / 230-300 品牌 / 340 章节角标 / 440-980 录屏 /
+// 纵向分区（1920 高）：0-200 状态栏留白 / 206 章节进度条 / 230-300 品牌 / 340 章节角标 / 440-980 录屏 /
 // 1008 起字幕带（与关键词带同区，二者按时间互斥）/ 1400 以下留给 app 的标题与进度条。
 const VW = Math.round(960 * Q);
 const VH = Math.round(540 * Q);
@@ -297,6 +297,80 @@ for (const chip of chips) {
   chip.duration = round(chip.end - chip.start - 0.2);
 }
 
+/* ---------- 5c. 顶部章节进度条（分段 + 章名 + 当前章高亮） ---------- */
+// 条在录制卡片上方（页面的空带里），不压画面；形状按【全片】章节时间轴算，分段渲染拼接后不跳。
+// 每章在自己那一段里按该章真实时长推进——即使 equalWidth 把段宽拉成等宽，进度也不按等宽算。
+// 底色/字色跟着版面走（竖版的舞台是深色，默认 dark），都比纯白/纯蓝暗一档，不刺眼。
+const barCfg = plan.progressBar ?? {};
+const barTone = barCfg.tone === 'light' ? 'light' : 'dark';
+const BAR = {
+  scrim: barCfg.scrim ?? (barTone === 'light' ? 'rgba(248, 250, 253, 0.94)' : 'rgba(18, 28, 44, 0.86)'),
+  label: barCfg.label ?? (barTone === 'light' ? '#4a5a70' : '#b8c6d8'),
+  labelActive: barCfg.labelActive ?? (barTone === 'light' ? '#101c2c' : '#f2f6fb'),
+  track: barCfg.track ?? (barTone === 'light' ? 'rgba(16, 28, 44, 0.16)' : 'rgba(255, 255, 255, 0.14)'),
+  active: barCfg.active ?? (barTone === 'light' ? 'rgba(61, 123, 208, 0.2)' : 'rgba(74, 142, 224, 0.3)'),
+  accent: barCfg.accent ?? (barTone === 'light' ? '#3d7bd0' : '#4a8ee0'),
+};
+const BAR_TOP = px(barCfg.top ?? 206); // 基准纵向位置：状态栏留白与品牌带之间
+const BAR_H = px(barCfg.bandHeight ?? 34);
+const shotGlobal = (id) => {
+  const shot = plan.shots.find((s) => s.id === id);
+  const span = shot ? spanById[shot.span] : null;
+  if (!span) return null;
+  return { g0: titleSeconds + span.offset + (shot.in - span.in), g1: titleSeconds + span.offset + (shot.out - span.in) };
+};
+const barSegs = [];
+for (const group of plan.chapters ?? []) {
+  const a = shotGlobal(group.from);
+  const b = shotGlobal(group.to ?? group.from);
+  if (!a || !b || b.g1 <= a.g0) continue;
+  barSegs.push({ label: group.label, g0: round(a.g0), g1: round(b.g1) });
+}
+const barOn = barCfg.enabled !== false && barSegs.length > 0;
+const barEqual = barCfg.equalWidth === true;
+// 本段局部时刻 0 对应的全片时刻（片头卡那段局部时间也占着 contentStart，所以两边都减掉）
+const partG0 = round(titleSeconds + clipSpan.offset + (partIn - clipSpan.in) - contentStart);
+const barHtml = barOn
+  ? `    <div class="clip" id="pbar" data-start="${contentStart}" data-duration="${round(total - contentStart)}" data-track-index="4">
+      <div class="pbar-inner">
+${barSegs
+  .map(
+    (seg, i) =>
+      `        <div class="pbar-seg" id="pbar-seg-${i}" style="flex:${barEqual ? 1 : round(seg.g1 - seg.g0, 2)} 1 0"><div class="pbar-fill" id="pbar-fill-${i}"></div><div class="pbar-label" id="pbar-label-${i}">${seg.label}</div></div>`,
+  )
+  .join('\n')}
+      </div>
+    </div>`
+  : '';
+const barTweens = barOn
+  ? [
+      withTitle ? `  tl.fromTo("#pbar .pbar-inner", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power1.out" }, ${contentStart});` : '',
+      ...barSegs.map((seg, i) => {
+        const s0 = round(seg.g0 - partG0);
+        const s1 = round(seg.g1 - partG0);
+        const w = Math.max(1e-6, seg.g1 - seg.g0);
+        if (s1 <= 0) return `  tl.set("#pbar-fill-${i}", { scaleX: 1 }, 0);`;
+        if (s0 >= total) return '';
+        const a = round(Math.max(0, s0));
+        const b = round(Math.min(s1, total));
+        const from = round(Math.min(1, Math.max(0, -s0 / w)), 4);
+        const to = round(Math.min(1, Math.max(0, (b - s0) / w)), 4);
+        const lines = [
+          `  tl.fromTo("#pbar-fill-${i}", { scaleX: ${from} }, { scaleX: ${to}, duration: ${round(Math.max(0.08, b - a))}, ease: "none" }, ${a});`,
+          `  tl.set("#pbar-seg-${i}", { backgroundColor: "${BAR.active}" }, ${a});`,
+          `  tl.set("#pbar-label-${i}", { color: "${BAR.labelActive}" }, ${a});`,
+        ];
+        if (s1 < total) {
+          lines.push(`  tl.set("#pbar-seg-${i}", { backgroundColor: "transparent" }, ${round(s1)});`);
+          lines.push(`  tl.set("#pbar-label-${i}", { color: "${BAR.label}" }, ${round(s1)});`);
+        }
+        return lines.join('\n');
+      }),
+    ]
+      .filter(Boolean)
+      .join('\n')
+  : '';
+
 /* ---------- 5b. 关键词标签层 ---------- */
 const callouts = [];
 for (const spec of plan.callouts ?? []) {
@@ -509,6 +583,16 @@ const html = `<!doctype html>
       .chip-dot { width: ${px(9)}px; height: ${px(9)}px; border-radius: 999px; background: #1677ff; box-shadow: 0 0 0 ${px(5)}px rgba(22, 119, 255, 0.2); }
       .chip-text { color: #f2f5fa; font: 600 ${px(21)}px/1 system-ui, sans-serif; letter-spacing: 0.05em; white-space: nowrap; }
 
+      /* 顶部章节进度条：坐在状态栏留白与品牌带之间（基准 206 起，不压 app 返回箭头那一行），
+         宽度与品牌带/章节角标同一列，不越右侧安全区。一段 = 一章：章名在段首、进度线贴段底。
+         底色/字色由 tone（dark|light）决定，默认比纯白/纯蓝暗一档，不刺眼。 */
+      #pbar { position: absolute; left: ${HEAD_X}px; top: ${BAR_TOP}px; width: ${COL}px; height: ${BAR_H}px; pointer-events: none; }
+      .pbar-inner { display: flex; gap: ${px(5)}px; width: 100%; height: 100%; }
+      .pbar-seg { position: relative; height: 100%; flex-basis: 0; min-width: 0; border-radius: 999px; background: ${BAR.scrim}; }
+      .pbar-seg::before { content: ""; position: absolute; left: ${px(14)}px; right: ${px(14)}px; bottom: ${px(7)}px; height: ${px(4)}px; border-radius: 999px; background: ${BAR.track}; }
+      .pbar-fill { position: absolute; left: ${px(14)}px; right: ${px(14)}px; bottom: ${px(7)}px; height: ${px(4)}px; border-radius: 999px; background: ${BAR.accent}; transform: scaleX(0); transform-origin: left center; }
+      .pbar-label { position: absolute; left: ${px(14)}px; right: ${px(14)}px; top: 0; height: calc(100% - ${px(11)}px); color: ${BAR.label}; font: 600 ${px(16)}px/${px(22)}px system-ui, sans-serif; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
       /* 字幕带：在录制画面之外的独立区域，字号按 1080 舞台直给 */
       .sub { position: absolute; left: ${CX}px; top: ${SUB_TOP}px; width: ${COL}px; height: ${px(250)}px; display: flex; align-items: flex-start; justify-content: center; pointer-events: none; }
       .sub-inner { display: flex; flex-direction: column; align-items: center; gap: ${px(8)}px; padding: 0.3em 0.7em; border-radius: 0.4em; background: rgba(8, 12, 20, 0.88); border: 1px solid rgba(255, 255, 255, 0.12); box-shadow: 0 ${px(10)}px ${px(26)}px rgba(0, 0, 0, 0.34); }
@@ -543,6 +627,7 @@ const html = `<!doctype html>
     <div id="root" data-composition-id="main" data-start="0" data-duration="${total}" data-width="${W}" data-height="${H}">
     <div id="stage-bg"></div>
     <div id="stage-grid"></div>
+${barHtml}
 ${brandHtml}
     <div id="viewport">
     <div class="shot" id="cam" data-layout-allow-overflow>
@@ -563,6 +648,7 @@ ${bgmHtml}
       const tl = gsap.timeline({ paused: true });
 ${cameraMoves.join('\n')}
 ${brandTweens}
+${barTweens}
 ${markTweens}
 ${subTweens}
 ${chipTweens}
@@ -576,6 +662,6 @@ ${isLastPart ? outroTweens : ''}
 `;
 
 writeFileSync(join(project, argOf('out') ?? 'index.html'), html);
-console.log(`${clipSpan.id} 源窗口 ${partIn}→${partOut}s · 本段 ${total}s · 全片基准 ${fullTotal}s · 原声拍 ${inPart.length}/${beats.length} · 字幕 ${subLines.length} · 标注 ${marks.length} · 角标 ${chips.length} · 关键词组 ${callouts.length} · 人声 ${hasAudio ? '有' : '缺'} · BGM ${hasBgm ? '有' : '无'}`);
+console.log(`${clipSpan.id} 源窗口 ${partIn}→${partOut}s · 本段 ${total}s · 全片基准 ${fullTotal}s · 原声拍 ${inPart.length}/${beats.length} · 字幕 ${subLines.length} · 标注 ${marks.length} · 角标 ${chips.length} · 进度条 ${barOn ? `${barSegs.length}章/${barTone}` : '关'} · 关键词组 ${callouts.length} · 人声 ${hasAudio ? '有' : '缺'} · BGM ${hasBgm ? '有' : '无'}`);
 if (!hasAudio) console.warn('!! 缺少原始录音，本段将没有讲解声音 !!');
 for (const beat of inPart) console.log(`  ${beat.id} 源${String(round(beat.start)).padStart(6)}→${String(round(beat.end)).padStart(6)} 本段${String(local(beat.start)).padStart(6)}→${String(round(beat.end - beat.start + local(beat.start))).padStart(6)}  ${beat.text}`);

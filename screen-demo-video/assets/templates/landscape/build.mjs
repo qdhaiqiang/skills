@@ -3,6 +3,7 @@
 // 工程内只改两处：plan.mjs 的字段、render-parts.sh 的输出名；版式与运镜算法不要改。
 // 用法: node build/build.mjs [--clip=段id,源起,源止] [--out=partN.html] [--audio=...] [--bgm=...] [--print-clips=N]
 // 每段录屏按 in/out + data-media-start 直接引用，1.0x 原速，不剪切、不变速。
+// 顶部有一条按 plan.chapters 分段的章节进度条（全片一致，分段渲染拼接后进度连续）。
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,6 @@ const project = join(here, '..');
 const W = 2560;
 const H = 1440;
 const SRC_W = 4480;
-const S = W / SRC_W;
 // 版式尺寸仍按 1920 舞台来设计，用 U 等比放大到当前舞台，换分辨率不必重调视觉。
 const U = W / 1920;
 const px = (n) => Math.round(n * U);
@@ -39,6 +39,53 @@ for (const span of spans) {
 const spanById = Object.fromEntries(spans.map((s) => [s.id, s]));
 const contentTotal = round(acc);
 const fullTotal = round(titleSeconds + contentTotal + plan.tailSeconds);
+
+/* ---------- 0c. 进度条带 + 录制视口（条不压画面） ---------- */
+// 进度条默认占画顶一条【专用带】：录屏按源比例（16:9）等比缩到带子下方居中，整幅画面一行都不裁、
+// 也不被条盖住。只有当那条带子上确实没有内容时才允许贴边压画面（placement: "overlay"），
+// 判定交给 scripts/bar-theme.mjs（量完写 build/bar-theme.json，这里只读结果）。
+const barFile = join(project, 'build/bar-theme.json');
+const barScan = existsSync(barFile) ? JSON.parse(readFileSync(barFile, 'utf8')) : {};
+const barCfg = { ...barScan, ...(plan.progressBar ?? {}) };
+// 音色（tone）跟着带子底下的内容走：深色界面/深色带 → dark；白底后台/白底带 → light。
+// 字都不给纯白、底色都带透明度，避免"太亮太扎眼"。
+const barTone = barCfg.tone === 'light' ? 'light' : 'dark';
+const BAR = {
+  scrim: barCfg.scrim ?? (barTone === 'light' ? 'rgba(248, 250, 253, 0.94)' : 'rgba(10, 16, 26, 0.92)'),
+  label: barCfg.label ?? (barTone === 'light' ? '#4a5a70' : '#b8c6d8'),
+  labelActive: barCfg.labelActive ?? (barTone === 'light' ? '#101c2c' : '#f2f6fb'),
+  track: barCfg.track ?? (barTone === 'light' ? 'rgba(16, 28, 44, 0.16)' : 'rgba(255, 255, 255, 0.14)'),
+  active: barCfg.active ?? (barTone === 'light' ? 'rgba(61, 123, 208, 0.2)' : 'rgba(74, 142, 224, 0.3)'),
+  accent: barCfg.accent ?? (barTone === 'light' ? '#3d7bd0' : '#4a8ee0'),
+};
+// 一章的本片时间轴区间：由 chapters.from/to 的镜头推出（不写秒数）
+const shotGlobal = (id) => {
+  const shot = plan.shots.find((s) => s.id === id);
+  const span = shot ? spanById[shot.span] : null;
+  if (!span) return null;
+  return { g0: titleSeconds + span.offset + (shot.in - span.in), g1: titleSeconds + span.offset + (shot.out - span.in) };
+};
+const barSegs = [];
+for (const group of plan.chapters ?? []) {
+  const a = shotGlobal(group.from);
+  const b = shotGlobal(group.to ?? group.from);
+  if (!a || !b || b.g1 <= a.g0) continue;
+  barSegs.push({ label: group.label, g0: round(a.g0), g1: round(b.g1) });
+}
+const barOn = barCfg.enabled !== false && barSegs.length > 0;
+const barEqual = barCfg.equalWidth === true; // 等宽排版：段宽一样，但每段进度仍按该章真实时长走
+const barOverlay = barOn && barCfg.placement === 'overlay';
+const BAR_H = barOn ? px(barCfg.bandHeight ?? 30) : 0;
+const BAR_TOP = barOverlay ? px(barCfg.top ?? 0) : 0;
+const BAND_H = barOverlay ? 0 : BAR_H; // 带子占掉的高度；overlay 时录屏仍铺满舞台
+// 录制视口：按源比例等比放进带子下方的剩余区域（不裁切、不遮挡），两侧留白居中
+const SRC_AR = plan.sourceAspect ?? 16 / 9;
+const FREE_H = H - BAND_H;
+const VIEW_W = Math.min(W, Math.round(FREE_H * SRC_AR));
+const VIEW_H = Math.round(VIEW_W / SRC_AR);
+const VIEW_X = Math.round((W - VIEW_W) / 2);
+const VIEW_Y = BAND_H + Math.round((FREE_H - VIEW_H) / 2);
+const S = VIEW_W / SRC_W; // 源录屏像素 -> 视口像素
 
 /* ---------- 0b. 原声转写 -> 拍（真实句子时间码） ---------- */
 const WIDTH_RE = /[　-〿一-＀-￯]/;
@@ -138,12 +185,12 @@ const poseOf = (pose) => {
   const pad = pose.pad ?? 26;
   const sw = (rw + pad * 2) * S;
   const sh = (rh + pad * 2) * S;
-  const k = Math.max(1, Math.min(pose.maxK ?? MAX_K, Math.min(W / sw, H / sh)));
-  const halfW = W / (2 * k);
-  const halfH = H / (2 * k);
-  const cx = Math.min(W - halfW, Math.max(halfW, (rx + rw / 2) * S));
-  const cy = Math.min(H - halfH, Math.max(halfH, (ry + rh / 2) * S));
-  return { k: round(k, 3), x: round((W / 2 - cx) * k), y: round((H / 2 - cy) * k) };
+  const k = Math.max(1, Math.min(pose.maxK ?? MAX_K, Math.min(VIEW_W / sw, VIEW_H / sh)));
+  const halfW = VIEW_W / (2 * k);
+  const halfH = VIEW_H / (2 * k);
+  const cx = Math.min(VIEW_W - halfW, Math.max(halfW, (rx + rw / 2) * S));
+  const cy = Math.min(VIEW_H - halfH, Math.max(halfH, (ry + rh / 2) * S));
+  return { k: round(k, 3), x: round((VIEW_W / 2 - cx) * k), y: round((VIEW_H / 2 - cy) * k) };
 };
 
 const cameraMoves = [`  tl.set("#cam", { scale: 1, x: 0, y: 0 }, ${contentStart});`];
@@ -243,28 +290,50 @@ for (const sub of subLines) {
   }
 }
 
-/* ---------- 5. 章节角标 ---------- */
-const chapterOf = {};
-for (const group of plan.chapters ?? []) {
-  const i0 = plan.shots.findIndex((s) => s.id === group.from);
-  const i1 = plan.shots.findIndex((s) => s.id === (group.to ?? group.from));
-  if (i0 < 0 || i1 < 0) continue;
-  for (let i = i0; i <= i1; i += 1) chapterOf[plan.shots[i].id] ??= group.label;
-}
-const chips = [];
-for (const shot of shots) {
-  const label = chapterOf[shot.id];
-  if (!label) continue;
-  const start = local(Math.max(shot.in, partIn));
-  const end = local(Math.min(shot.out, partOut));
-  const prev = chips[chips.length - 1];
-  if (prev && prev.text === label) prev.end = end;
-  else chips.push({ text: label, start, end });
-}
-for (const chip of chips) {
-  chip.start = round(chip.start + 0.2);
-  chip.duration = round(chip.end - chip.start - 0.2);
-}
+/* ---------- 5c. 顶部章节进度条（分段 + 章名 + 当前章高亮） ---------- */
+// 条的形状按【全片】章节时间轴算：分段宽度只跟各章时长有关、跟当前渲染窗口无关，分段渲染时
+// 每段的条完全一样，拼接后不会跳；进度按"全片时刻"折算成本段局部时刻，接缝两侧接得上。
+const partG0 = round(barSegs.length ? titleSeconds + clipSpan.offset + (partIn - clipSpan.in) - contentStart : 0);
+const barHtml = barOn
+  ? `    <div class="clip" id="pbar" data-start="${contentStart}" data-duration="${round(total - contentStart)}" data-track-index="4">
+      <div class="pbar-inner">
+${barSegs
+  .map(
+    (seg, i) =>
+      `        <div class="pbar-seg" id="pbar-seg-${i}" style="flex:${barEqual ? 1 : round(seg.g1 - seg.g0, 2)} 1 0"><div class="pbar-fill" id="pbar-fill-${i}"></div><div class="pbar-label" id="pbar-label-${i}">${seg.label}</div></div>`,
+  )
+  .join('\n')}
+      </div>
+    </div>`
+  : '';
+const barTweens = barOn
+  ? [
+      withTitle ? `  tl.fromTo("#pbar .pbar-inner", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power1.out" }, ${contentStart});` : '',
+      ...barSegs.map((seg, i) => {
+        const s0 = round(seg.g0 - partG0);
+        const s1 = round(seg.g1 - partG0);
+        const w = Math.max(1e-6, seg.g1 - seg.g0);
+        if (s1 <= 0) return `  tl.set("#pbar-fill-${i}", { scaleX: 1 }, 0);`;
+        if (s0 >= total) return '';
+        const a = round(Math.max(0, s0));
+        const b = round(Math.min(s1, total));
+        const from = round(Math.min(1, Math.max(0, -s0 / w)), 4);
+        const to = round(Math.min(1, Math.max(0, (b - s0) / w)), 4);
+        const lines = [
+          `  tl.fromTo("#pbar-fill-${i}", { scaleX: ${from} }, { scaleX: ${to}, duration: ${round(Math.max(0.08, b - a))}, ease: "none" }, ${a});`,
+          `  tl.set("#pbar-seg-${i}", { backgroundColor: "${BAR.active}" }, ${a});`,
+          `  tl.set("#pbar-label-${i}", { color: "${BAR.labelActive}" }, ${a});`,
+        ];
+        if (s1 < total) {
+          lines.push(`  tl.set("#pbar-seg-${i}", { backgroundColor: "transparent" }, ${round(s1)});`);
+          lines.push(`  tl.set("#pbar-label-${i}", { color: "${BAR.label}" }, ${round(s1)});`);
+        }
+        return lines.join('\n');
+      }),
+    ]
+      .filter(Boolean)
+      .join('\n')
+  : '';
 
 /* ---------- 5b. 关键词标签层 ---------- */
 const callouts = [];
@@ -324,14 +393,6 @@ const markHtml = marks
 
 const videoHtml = `      <video id="v-main" class="clip" src="${clipSpan.src}" data-start="${contentStart}" data-duration="${round(partOut - partIn)}" data-media-start="${partIn}" data-track-index="0" muted playsinline></video>`;
 
-const chipHtml = chips
-  .map(
-    (chip, i) => `    <div class="clip chip" id="chip-${i}" data-start="${chip.start}" data-duration="${chip.duration}" data-track-index="5" data-layout-allow-occlusion>
-      <div class="chip-inner"><span class="chip-dot"></span><span class="chip-text">${chip.text}</span></div>
-    </div>`,
-  )
-  .join('\n');
-
 const calloutHtml = callouts
   .map(
     (co, i) => `    <div class="clip callout" id="co-${i}" data-start="${co.start}" data-duration="${co.duration}" data-track-index="7" data-layout-allow-overflow data-layout-allow-overlap>
@@ -390,13 +451,6 @@ const subTweens = subLines
   )
   .join('\n');
 
-const chipTweens = chips
-  .map(
-    (chip, i) => `  tl.fromTo("#chip-${i} .chip-inner", { opacity: 0, x: -${px(20)} }, { opacity: 1, x: 0, duration: 0.42, ease: "power2.out" }, ${chip.start});
-  tl.to("#chip-${i} .chip-inner", { opacity: 0, x: -${px(14)}, duration: 0.36, ease: "power1.in" }, ${round(chip.start + chip.duration - 0.42)});`,
-  )
-  .join('\n');
-
 const calloutTweens = callouts
   .map((co, i) => {
     const lines = [
@@ -445,8 +499,11 @@ const html = `<!doctype html>
       html, body { width: ${W}px; height: ${H}px; overflow: hidden; background: #0b0f14; }
       html::after { content: ""; display: block; height: ${px(1200)}px; }
       #root { position: relative; width: 100%; height: 100%; overflow: hidden; }
+      /* 录制视口：按源比例等比放在进度条带下方的剩余区域里，两侧留白居中。
+         进度条不压画面，画面也不裁切（要缩小镜头就靠 #cam 的运镜，不靠裁边）。 */
+      #viewport { position: absolute; left: ${VIEW_X}px; top: ${VIEW_Y}px; width: ${VIEW_W}px; height: ${VIEW_H}px; overflow: hidden; background: #05070d; }
       .shot { position: absolute; inset: 0; }
-      .shot video { position: absolute; left: 0; top: 0; width: ${W}px; height: ${H}px; object-fit: cover; transform-origin: 50% 50%; }
+      .shot video { position: absolute; left: 0; top: 0; width: ${VIEW_W}px; height: ${VIEW_H}px; object-fit: cover; transform-origin: 50% 50%; }
 
       .mark { position: absolute; pointer-events: none; }
       .mark-box { position: absolute; inset: -${px(12)}px; border: ${px(3)}px solid #1677ff; border-radius: ${px(14)}px; box-shadow: 0 0 0 9999px rgba(5, 10, 20, 0.32); }
@@ -455,10 +512,15 @@ const html = `<!doctype html>
       .mark-ring { position: absolute; left: 50%; top: 50%; width: ${px(130)}px; height: ${px(130)}px; margin: -${px(65)}px 0 0 -${px(65)}px; border: ${px(7)}px solid rgba(22, 119, 255, 0.9); border-radius: 9999px; }
       .mark-typing .mark-ring { border-color: rgba(19, 194, 194, 0.9); }
 
-      .chip { position: absolute; left: 0; top: 0; width: ${W}px; height: ${H}px; pointer-events: none; }
-      .chip-inner { position: absolute; left: ${px(44)}px; top: ${px(40)}px; display: flex; align-items: center; gap: ${px(12)}px; padding: ${px(13)}px ${px(24)}px ${px(13)}px ${px(19)}px; border-radius: 999px; background: rgba(9, 14, 24, 0.82); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 ${px(10)}px ${px(30)}px rgba(0, 0, 0, 0.28); }
-      .chip-dot { width: ${px(12)}px; height: ${px(12)}px; border-radius: 999px; background: #1677ff; box-shadow: 0 0 0 ${px(6)}px rgba(22, 119, 255, 0.2); }
-      .chip-text { color: #f2f5fa; font: 600 ${px(27)}px/1 system-ui, sans-serif; letter-spacing: 0.05em; white-space: nowrap; }
+      /* 顶部章节进度条：一段 = 一章，章名在段首、进度线贴段底。
+         底色/字色走 tone（dark|light），由 scripts/bar-theme.mjs 按片子底色选，默认不刺眼；
+         进度线只用中性蓝，不做高亮光晕。带子本身是实心带，录屏完全在带子下方，不遮画面。 */
+      #pbar { position: absolute; left: 0; top: ${BAR_TOP}px; width: ${W}px; height: ${BAR_H}px; pointer-events: none; background: ${BAR.scrim}; }
+      .pbar-inner { display: flex; gap: ${px(4)}px; width: 100%; height: 100%; padding: 0 ${px(14)}px; }
+      .pbar-seg { position: relative; height: 100%; flex-basis: 0; min-width: 0; background: transparent; border-radius: ${px(4)}px; }
+      .pbar-seg::before { content: ""; position: absolute; left: ${px(10)}px; right: ${px(10)}px; bottom: ${px(7)}px; height: ${px(3)}px; border-radius: 999px; background: ${BAR.track}; }
+      .pbar-fill { position: absolute; left: ${px(10)}px; right: ${px(10)}px; bottom: ${px(7)}px; height: ${px(3)}px; border-radius: 999px; background: ${BAR.accent}; transform: scaleX(0); transform-origin: left center; }
+      .pbar-label { position: absolute; left: ${px(10)}px; right: ${px(10)}px; top: 0; height: calc(100% - ${px(11)}px); color: ${BAR.label}; font: 600 ${px(15)}px/${px(20)}px system-ui, sans-serif; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
       .sub { position: absolute; left: 0; bottom: ${px(40)}px; width: ${W}px; height: ${px(240)}px; display: flex; align-items: flex-end; justify-content: center; pointer-events: none; }
       .sub-inner { display: flex; flex-direction: column; align-items: center; gap: ${px(8)}px; padding: 0.3em 0.85em; border-radius: 0.4em; background: rgba(8, 12, 20, 0.8); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 ${px(12)}px ${px(34)}px rgba(0, 0, 0, 0.3); }
@@ -491,11 +553,13 @@ const html = `<!doctype html>
   </head>
   <body>
     <div id="root" data-composition-id="main" data-start="0" data-duration="${total}" data-width="${W}" data-height="${H}">
-    <div class="shot" id="cam">
+    <div id="viewport">
+    <div class="shot" id="cam" data-layout-allow-overflow>
 ${videoHtml}
 ${markHtml}
     </div>
-${chipHtml}
+    </div>
+${barHtml}
 ${calloutHtml}
 ${subHtml}
 ${withTitle ? titleHtml : ''}
@@ -509,7 +573,7 @@ ${bgmHtml}
 ${cameraMoves.join('\n')}
 ${markTweens}
 ${subTweens}
-${chipTweens}
+${barTweens}
 ${calloutTweens}
 ${withTitle ? titleTweens : ''}
 ${isLastPart ? outroTweens : ''}
@@ -520,6 +584,6 @@ ${isLastPart ? outroTweens : ''}
 `;
 
 writeFileSync(join(project, argOf('out') ?? 'index.html'), html);
-console.log(`${clipSpan.id} 源窗口 ${partIn}→${partOut}s · 本段 ${total}s · 全片基准 ${fullTotal}s · 原声拍 ${inPart.length}/${beats.length} · 字幕 ${subLines.length} · 标注 ${marks.length} · 角标 ${chips.length} · 关键词组 ${callouts.length} · 人声 ${hasAudio ? '有' : '缺'} · BGM ${hasBgm ? '有' : '无'}`);
+console.log(`${clipSpan.id} 源窗口 ${partIn}→${partOut}s · 本段 ${total}s · 全片基准 ${fullTotal}s · 原声拍 ${inPart.length}/${beats.length} · 字幕 ${subLines.length} · 标注 ${marks.length} · 进度条 ${barOn ? `${barSegs.length}章/${barTone}${barOverlay ? '/overlay' : '/band'}` : '关'} · 视口 ${VIEW_X},${VIEW_Y},${VIEW_W},${VIEW_H} · 关键词组 ${callouts.length} · 人声 ${hasAudio ? '有' : '缺'} · BGM ${hasBgm ? '有' : '无'}`);
 if (!hasAudio) console.warn('!! 缺少原始录音，本段将没有讲解声音 !!');
 for (const beat of inPart) console.log(`  ${beat.id} 源${String(round(beat.start)).padStart(6)}→${String(round(beat.end)).padStart(6)} 本段${String(local(beat.start)).padStart(6)}→${String(local(beat.end)).padStart(6)}  ${beat.text}`);

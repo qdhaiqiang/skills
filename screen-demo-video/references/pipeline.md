@@ -35,8 +35,26 @@ ffprobe -v error -show_entries stream=width,height,r_frame_rate -show_entries fo
 来源三选一，开工前确认：
 
 1. **保留原声**（录屏自带讲解时默认）：不换 TTS、不改语速。
-2. **edge-tts 晓晓补录**（录屏无声/讲不清）：`scripts/tools/` 外的 `narrate.mjs` 逐句生成，字幕时间码取真实语音事件。
+2. **TTS 补录**（录屏无声/讲不清）：**默认微软中文男声 `zh-CN-YunxiNeural`（云希）**，用 edge-tts 逐句生成，字幕时间码取真实语音事件。不再默认晓晓（`zh-CN-XiaoxiaoNeural`）女声。
 3. **混合**：原声为主，个别段落补录。
+
+TTS 默认档与备选（edge-tts）：
+
+```bash
+edge-tts --voice zh-CN-YunxiNeural --rate=+0% --text "这一句旁白" --write-media /tmp/s1.mp3   # 默认：中文男声、讲解腔
+edge-tts --list-voices | grep zh-CN          # 看可用音色
+```
+
+| 音色 | 特点 | 什么时候换 |
+| --- | --- | --- |
+| `zh-CN-YunxiNeural` 云希 | 男声，语气自然，默认 | 一般讲解、教程 |
+| `zh-CN-YunyangNeural` 云扬 | 男声，播报/新闻腔 | 正式对外、产品发布 |
+| `zh-CN-YunjianNeural` 云健 | 男声，节奏快、情绪高 | 短片、宣传 |
+
+- 客户/设计方点名要女声或其他音色时才改（写进当集 `plan`/旁白脚本注释，别改成跨集默认）。
+- TTS 路线的语速固定 `+0%`；时長不够/过长改文本或 span 窗口，不要拿变速挤压（同“禁止倍速”）。
+- `narrate.mjs` 要把 voice 当参数并默认 `zh-CN-YunxiNeural`，不要在脚本里写死女声。
+- 生成后用 `scripts/tools/transcribe.py` 对合成旁白重转一遍，词级时间码以真实语音事件为准（TTS 自带 metadata 不参与排版）。
 
 原声增益对齐（关键）：
 
@@ -68,7 +86,11 @@ python3 scripts/tools/speech-level.py assets/audio/raw_a.wav   # 量语音段与
 
 ## 4. 分镜 plan.mjs
 
-结构见 `build/plan.mjs` 现有各集；字段：`spans / baseTranscript / titleSeconds / tailSeconds / maxZoom / moveSeconds / breath / subtitle* / bgmLevels / textFixByIdx / textPolish / cueSplitByIdx / chapters / shots[{id,span,label,in,out,camera[{at,region,maxK,pad}],marks[{at,type,region,hold}]}] / callouts[...]`。
+结构见 `build/plan.mjs` 现有各集；字段：`spans / baseTranscript / titleSeconds / tailSeconds / maxZoom / moveSeconds / breath / subtitle* / bgmLevels / textFixByIdx / textPolish / cueSplitByIdx / chapters / progressBar / shots[{id,span,label,in,out,camera[{at,region,maxK,pad}],marks[{at,type,region,hold}]}] / callouts[...]`。
+
+- `chapters` 同时喂三处：顶部章节进度条（分段/宽度/章名）、章节角标 chip（当前章名）、拼片后写入的 ffmpeg 章节元数据。`from`/`to` 是镜头 id，因此章节必须靠镜头边界串起来，**不要给章节单独写秒数**。
+- `progressBar` 默认开（`{ enabled: false }` 才关）；常用字段：`{ equalWidth: true }` 各章等宽排版（每段内部仍按该章真实时长推进）、`{ placement: 'overlay', top }` 贴回画面（要先跑 `bar-theme` 确认那条带子没内容）、`{ tone: 'light' }` 白底片子用浅带深字、`{ bandHeight }` 带子高度（基准 30，别超 40）。其余配色字段见 targets.md「配色」表。
+- 新增一章就加一条 `{ from, to, label }`，条会自动多一段；删镜头记得同步改 `chapters`，否则 `build.mjs` 会跳过找不到的篇章（不会报错，容易混进成片）。
 
 - 坐标一律是**源录屏像素**；`at` 是该段的源秒数。
 - 运镜姿态按旁白点位走（`feedback-no-page-zoom`：行驻式跟随，禁止固定位置往复缩放）。
@@ -86,6 +108,19 @@ bash build/render-parts.sh                                    # 正式渲染（�
 
 渲染前必须先看接触表：一次渲染 25–30 分钟，坐标错一个框就要重来。
 `hyperframes check` 要求 0 error（片头背景层那条 `container_overflow` 警告是预期的）。
+
+出片前先跑一次进度条配色/位置量具（每集都要，别拿上集的 `bar-theme.json` 顶替）：
+
+```bash
+node scripts/bar-theme.mjs videos/epN-pc            # 写 build/bar-theme.json（placement/tone/bandHeight）
+node scripts/bar-theme.mjs videos/epN-pc --allow-overlay   # 用户明确要满幅、且顶部确实没内容时才用
+```
+
+它抽 24 帧量顶部候选带子的墨迹与亮度，输出一张小表；`ink > 0.02` 表示那条带子上有文字/图标，**不能压画面**（保持默认的专用带）。`plan.progressBar` 里的同名字段优先级更高，可按集覆盖。
+
+PREP 后先看一行终端输出：`· 进度条 N章/dark/band · 视口 x,y,w,h`。`N` 必须等于 `plan.chapters.length`，为 0 说明章节写错了（镜头 id 对不上）或 `progressBar.enabled=false`；`视口` 那一组数字给 `mark-fit`/`mark-shots` 的 `BAND=` 用，照抄不要手推。
+
+拼接阶段 `render-parts.sh` 会先用同一份 `chapters` 生成 `build/chapters.ffmeta`，再用 `-map_chapters 1` 写进成片（播放器可跳章）。**元数据是附加项，画面上的章节进度条才是主口径**，两者共用一份 `chapters`，不允许各写一套。
 
 ## 6. 平台简介文案（交付的一部分，别只交 mp4）
 

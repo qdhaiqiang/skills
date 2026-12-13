@@ -91,6 +91,12 @@ node scripts/ink-audit.mjs videos/epN-<slug>     # 每个姿态落幅时"视口�
 STAGE_W=2160 STAGE_H=3840 BAND=120,880,1920,1080 node scripts/mark-fit.mjs videos/epN-vertical
 ```
 
+PC 版也带进度条带以后同理（不带 BAND 会按铺满舞台算，整片下移的标注会被误判出画）：
+
+```bash
+BAND=36,40,2489,1400 node scripts/mark-fit.mjs videos/epN-pc
+```
+
 `camera-audit` 用来证明选定的观看端预设真的落地：手机版允许高频下探，PC 版必须满足 targets.md 的自检线（k>1.5 占比 ≤35%、每 20s 内有一次全貌）。同一集两个版本各跑一次，把两组数字写进交付说明，比"看起来不晃了"可靠。
 
 竖屏版还有三条只在这一档查：
@@ -98,6 +104,33 @@ STAGE_W=2160 STAGE_H=3840 BAND=120,880,1920,1080 node scripts/mark-fit.mjs video
 - **顶部文字位置**：品牌带/章节角标左边缘 ≥ 舞台宽 11%（2160 即 ≥240px）、角标下沿与录制卡片上沿间隙 ≥ 30Q，且不得压到 app 的返回箭头/搜索图标那一行（基准 y<200）。
 - **右侧安全区**：录制卡片以下的所有文字（字幕/关键词/角标）右边缘 ≤ 舞台宽 88%（1080 舞台即 x≤950），否则播放时被 app 的点赞/评论竖排压住。快照接触表上量一次即可。
 - **字幕带位置**：抽 3 帧量字幕文字包围盒，顶边要低于录制卡片下沿（不与录屏重叠）、离卡片 ≤ 舞台高 1.6%（3840 高即 ≤60px）、水平中心与舞台中心偏差 ≤ 舞台宽 1.5%（2160 宽即 ≤32px；实测 28px 来自字形侧边距，属正常）。
+
+## 6b. 章节进度条（顶部）
+
+```bash
+grep -c 'class="pbar-seg"' build/html/part1.html                      # 段数，必须 = plan.chapters.length
+grep -o 'id="pbar-label-[0-9]*">[^<]*' build/html/part1.html          # 段内章名，与 plan.chapters 的 label 逐条对
+grep -o 'pbar-seg-[0-9]*" style="flex:[0-9.]*' build/html/part1.html  # 段宽权重（非 equalWidth 时 = 各章秒数）
+grep -o '#pbar {[^}]*' build/html/part1.html                          # 带子的 top/height/background（tone 落地没有）
+cat build/bar-theme.json                                              # 每集必须现量，不能沿用上集
+ffprobe -v error -show_chapters -of csv=p=0 <成片.mp4>                 # 章节元数据：条数、START 与章节起点一致
+```
+
+合格线：
+
+- **不遮画面**（最重要）：band 模式下成片顶部 `y < bandHeight×U` 那条带子里只有条本身，任何一帧都不能看到录屏内容；录制视口按源比例放缩（PC 2560×1440 带 40 时为 2489×1400），**不能有裁切**——抽 1 帧和源录屏同秒对比，四边内容都在。overlay 模式必须先有 `bar-theme.json` 的 `ink ≤ 0.02` 证据。
+- **带高不夸张**：PC 版 ≤ 舞台高 3%（40/1440），竖版 ≤ 基准 34；再高就成黑边了。
+- **配色不刺眼且够对比**：`background`/`label` 与本集 `tone` 一致（浅色片子用 light，深色用 dark），字与底对比度 ≥ 4.5:1（`hyperframes check` 的 contrast 档 0 error 即可，纯白字 + `#1677ff` 底会直接报 2.5:1 不达标）。
+- **段数/章名对**：等于 `plan.chapters` 条数，标签文字逐条一致；少了就是 `chapters.from/to` 写错了镜头 id（`build.mjs` 只静默跳过，不报错，终端里 `· 进度条 N章` 的 N 会露馅）。
+- **段宽对**：非 `equalWidth` 时 `flex` 值 = 章节秒数；`equalWidth: true` 时每段 `flex` 都是 1，但进度时长必须还是各章真实时长。
+- **接缝不回跳**：相邻两个 part 的接缝处，同一段 `scaleX` 的差值 ≈ 一帧的进度（章时长/part 时长）；出现回跳（后一段反而变小）就是 `partG0`/`contentStart` 算错。
+- **高亮与切换**：当前章段底提亮 + 章名转亮，切换时刻与内容/角标一致（差 ≤ 0.3s）；不能两章同时高亮，也不能章已过完还亮着。
+- **章名不互盖**：章数多时标签用省略号截断，不缩字号、不换行、不叠到相邻段。
+- **元数据只是附加**：`ffprobe -show_chapters` 应有与 `chapters` 同数的章节且 START 落在章起点；元数据缺失不算失败（画面上的条才是主口径），但**元数据存在而画面没条**不行。
+
+用接触表/成片抽 5 帧目视（片头、每个章切换前后、章中、片尾）：带子里没有画面、填充方向一致、位置和实际播放位置一致、不遮操作与字幕。
+
+**PC 版的量具要跟着新视口走**：多了带子以后录屏不再铺满舞台，`mark-fit` / `mark-shots` / `ink-audit` 必须带 `BAND=<build.mjs 打出来的视口>`（例如 `BAND=36,40,2489,1400`），否则会把"带子下移"误判成标注出画。
 
 ## 7. 音质对照（"声音不纯 / 有隆隆声"就靠这一档定位）
 

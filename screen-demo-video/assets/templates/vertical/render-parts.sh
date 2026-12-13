@@ -57,5 +57,40 @@ echo "== 拼接"
 OUT_FILM="${OUT_FILM:-../$(basename "$PWD")-竖版.mp4}"   # 交付时改成 "第N集-<主题>-手机竖版.mp4"
 : > "$OUT_DIR/list-$TAG.txt"
 for i in $(seq 1 "$N"); do echo "file '$TAG-p$i.mp4'" >> "$OUT_DIR/list-$TAG.txt"; done
-ffmpeg -v error -y -f concat -safe 0 -i "$OUT_DIR/list-$TAG.txt" -c:v copy -c:a aac -b:a 160k "$OUT_FILM"
+
+# 章节元数据：播放器支持章节时（B 站/YouTube/本地播放器）能跳章；画面上的章节进度条仍然是主口径，
+# 元数据只是附加，不能用它替代顶部进度条。章边界与进度条同源（chapters.from/to 的镜头）。
+node --input-type=module -e '
+import { writeFileSync } from "node:fs";
+import { plan } from "./build/plan.mjs";
+const off = new Map();
+let acc = 0;
+for (const s of plan.spans) { off.set(s.id, acc); acc += s.out - s.in; }
+const at = (id) => plan.shots.find((s) => s.id === id);
+const esc = (v) => String(v).replace(/[\\=;#,]/g, (m) => "\\" + m);
+const meta = [";FFMETADATA1", "title=" + esc(plan.titleMain ?? "")];
+let n = 0;
+for (const g of plan.chapters ?? []) {
+  const a = at(g.from);
+  const b = at(g.to ?? g.from);
+  const s0 = a && plan.spans.find((s) => s.id === a.span);
+  const s1 = b && plan.spans.find((s) => s.id === b.span);
+  if (!a || !b || !s0 || !s1) continue;
+  const t0 = plan.titleSeconds + off.get(a.span) + (a.in - s0.in);
+  const t1 = plan.titleSeconds + off.get(b.span) + (b.out - s1.in);
+  if (t1 <= t0) continue;
+  n += 1;
+  meta.push("[CHAPTER]", "TIMEBASE=1/1000", "START=" + Math.round(t0 * 1000), "END=" + Math.round(t1 * 1000), "title=" + esc(g.label));
+}
+writeFileSync("build/chapters.ffmeta", meta.join("\n") + "\n");
+console.log(n + " 个章节 -> build/chapters.ffmeta");
+'
+# 有 chapters 就顺带写入章节元数据（-map_chapters 1）；没有就退回不带元数据的拼接。
+if [ -s build/chapters.ffmeta ] && grep -q "^\[CHAPTER\]" build/chapters.ffmeta; then
+  ffmpeg -v error -y -f concat -safe 0 -i "$OUT_DIR/list-$TAG.txt" -i build/chapters.ffmeta \
+    -map 0:v -map 0:a -c:v copy -c:a aac -b:a 160k -map_metadata 1 -map_chapters 1 "$OUT_FILM"
+  ffprobe -v error -show_chapters -of csv=p=0 "$OUT_FILM" | wc -l | xargs echo "章节数:"
+else
+  ffmpeg -v error -y -f concat -safe 0 -i "$OUT_DIR/list-$TAG.txt" -c:v copy -c:a aac -b:a 160k "$OUT_FILM"
+fi
 ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT_FILM"
