@@ -13,6 +13,7 @@ npx skills@latest add qdhaiqiang/skills
 # 单独安装某个 skill
 npx skills@latest add qdhaiqiang/skills --skill rejoin-weekly-report
 npx skills@latest add qdhaiqiang/skills --skill screen-demo-video
+npx skills@latest add qdhaiqiang/skills --skill writer-biaoshu-docx
 ```
 
 这会将 skill 安装到 `~/.agents/skills/`，pi、Claude Code、Codex 启动时自动发现并加载。
@@ -73,6 +74,26 @@ npx skills@latest add qdhaiqiang/skills --skill screen-demo-video
 - 交付前必须证明旁白真的混进成片（逐拍能量与纯铺底窗口对照）
 - 自带 21 个量具脚本（转写、能量、运镜节奏、标注出画、空白取景、进度条配色、音质对照等）与横竖屏工程模板
 
+### writer-biaoshu-docx
+
+按招标文件格式模板编写、修改与验收中文投标书/响应文件 DOCX（商务标、技术标、资格证明、业绩、实施方案、系统截图与图注、目录页码）。
+
+```bash
+npx skills@latest add qdhaiqiang/skills --skill writer-biaoshu-docx
+```
+
+**使用方式**：
+
+1. 提供招标文件（含“投标文件格式”模板）、“招标包”素材目录与输出目录，对 Agent 说：**“按招标模板编写投标书”** 或 **“在当前 V3 版本上继续修改标书”**
+2. Agent 先在指定目录创建项目文件夹，按招标需求生成高保真 HTML 原型页面（功能项只多不少），再按模板样式编写商务与技术部分
+3. 交付前自动做需求偏离核对、基线保护写回、PDF/PNG 空白页体检与目录页码同步
+
+**特性**：
+- 模板样式优先复用，封面、承诺书、表格不擅自改版；投标人、日期与报价规则统一
+- 技术标覆盖背景需求、框架设计（imagegen 中文架构图）、C4 功能设计、实现页面、实施计划与售后保障
+- 商务数据、合同与人员材料从“招标包”挖掘，业绩按业务相关性匹配，偏离表按实填写并反馈
+- 自带基线保护写回（`baseline_guard.py`）、目录页码同步（`sync_toc_pages.py`）与渲染体检（`render_preview.py`）
+
 ## 目录结构
 
 每个 skill 是一个独立目录，包含 `SKILL.md` 入口文件和配套脚本：
@@ -91,6 +112,10 @@ npx skills@latest add qdhaiqiang/skills --skill screen-demo-video
 │   ├── references/           # targets / pipeline / verification / pitfalls
 │   ├── scripts/              # 量具与转写脚本（含 tools/ 坐标量具）
 │   └── assets/templates/     # 横屏(PC) 与竖屏(手机) 工程模板
+├── writer-biaoshu-docx/
+│   ├── SKILL.md              # 模板保真、内容编写与版式验收规范
+│   ├── references/           # OOXML 实操配方
+│   └── scripts/              # 基线保护、目录页码同步、渲染体检脚本
 └── README.md
 ```
 

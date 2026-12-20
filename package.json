@@ -11,7 +11,8 @@
   "pi": {
     "skills": [
       "./rejoin-weekly-report",
-      "./screen-demo-video"
+      "./screen-demo-video",
+      "./writer-biaoshu-docx"
     ]
   }
 }
