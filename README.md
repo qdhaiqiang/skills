@@ -11,6 +11,7 @@ Agent Skills 集合，适用于 pi、Claude Code、Codex 等 AI 编码助手。
 npx skills@latest add qdhaiqiang/skills
 
 # 单独安装某个 skill
+npx skills@latest add qdhaiqiang/skills --skill biaoshu-tender-analyzer
 npx skills@latest add qdhaiqiang/skills --skill rejoin-weekly-report
 npx skills@latest add qdhaiqiang/skills --skill screen-demo-video
 npx skills@latest add qdhaiqiang/skills --skill writer-biaoshu-docx
@@ -25,6 +26,26 @@ pi install git:github.com/qdhaiqiang/skills
 ```
 
 ## 可用 Skills
+
+### biaoshu-tender-analyzer
+
+按《招标项目适配性自动评估框架》对招标公告/招标文件做七步评估，输出项目适配度得分（0~100）、招标预估得分与 Go/No-Go 推荐结论，并给出带原文溯源的 Markdown 分析报告。
+
+```bash
+npx skills@latest add qdhaiqiang/skills --skill biaoshu-tender-analyzer
+```
+
+**使用方式**：
+
+1. 粘贴招标公告或招标文件文本（PDF 转出的 Markdown/纯文本均可），对 Agent 说：**"分析一下这个项目能不能投"** 或 **"评估一下中标赢面"**
+2. Agent 自动识别 FULL（全文精评）/ SCREENING（公告初筛）模式，按框架执行七步流水线并检查 V01~V07 硬性否决规则
+3. 输出适配度得分、逐项估分明细、否决/风险清单与澄清建议；需要程序解析时可附加 JSON 结构化输出
+
+**特性**：
+- 公司基线封闭约束：资质、软著、业绩只取自框架常量，禁止虚构
+- 三类条款后果严格区分：资格废标项 / 采购需求隐性门槛 / 评分加分项
+- 每个扣分项/否决项必须附招标文件原文短句 + 章节定位，无依据不判定
+- 时效判断以抓取时间为唯一基准，杜绝用旧日期误判
 
 ### rejoin-weekly-report
 
@@ -100,6 +121,9 @@ npx skills@latest add qdhaiqiang/skills --skill writer-biaoshu-docx
 
 ```
 ├── package.json              # pi 包清单
+├── biaoshu-tender-analyzer/
+│   ├── SKILL.md              # 评估入口：输入契约、模式识别、工作流程
+│   └── references/           # 完整评估框架（基线、七步流水线、否决规则、评分、输出契约）
 ├── rejoin-weekly-report/
 │   ├── SKILL.md              # skill 入口（名称、描述、使用说明）
 │   ├── scripts/              # 辅助脚本
